@@ -22,14 +22,9 @@ def login(login_details: Login):
     if not email_bloom.might_contain(login_details.email_id):
         raise HTTPException(status_code=404, detail="User not found")
 
-    result = login_details_validation(
+    return login_details_validation(
         login_details.email_id,
         login_details.password)
-
-    if result == True:
-        return {"message": "Login Successfully"}
-    else:
-        raise HTTPException(status_code=401, detail="Invalid password")
 
 
 @router.post('/signup')
@@ -43,7 +38,7 @@ def signup(sign_details: Signup):
         if existing:
             raise HTTPException(status_code=409, detail="Email already registered")
 
-    result = register_user_service(
+    new_user = register_user_service(
         sign_details.first_name,
         sign_details.last_name,
         sign_details.email_id,
@@ -52,11 +47,11 @@ def signup(sign_details: Signup):
     # Add the newly registered email into the Bloom filter
     email_bloom.add(sign_details.email_id)
 
-    return result
+    return new_user
 
 
 @router.post('/otp')
-def otp_verify(request: OtpVerify):
+def otp_verify(request: OtpVerify): 
     return send_otp(request.email_id)
 
 

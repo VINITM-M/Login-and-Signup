@@ -1,3 +1,4 @@
+from mysql.connector import cursor
 import secrets
 import hashlib
 import hmac
@@ -23,75 +24,85 @@ def hash_otp(otp: str) -> str:
     return hashlib.sha256(otp.encode()).hexdigest()
 
 def send_otp(email: str):
+    try:
+        with get_db() as (conn, cursor):
+            cursor.execute(
+                "SELECT last_seen, resend_attempts FROM email_otps WHERE email = %s",
+                (email,)
+            )
+            result = cursor.fetchone()
 
-    with get_db() as (conn, cursor):
-        cursor.execute(
-            "SELECT last_seen, attempts FROM email_otps WHERE email = %s",
-            (email,)
-        )
-        result = cursor.fetchone()
-
-        if result:
-            last_seen = result.get("last_seen")
-            if last_seen:
-                if isinstance(last_seen, str):
-                    last_seen = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
-                if isinstance(last_seen, datetime) and last_seen.tzinfo is None:
-                    last_seen = last_seen.replace(tzinfo=UTC)
-                
-                elapsed_seconds = (datetime.now(UTC) - last_seen).total_seconds()
+            if result:
+                last_seen = result.get("last_seen")
+                if last_seen:
+                    if isinstance(last_seen, str):
+                        last_seen = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
+                    if isinstance(last_seen, datetime) and last_seen.tzinfo is None:
+                        last_seen = last_seen.replace(tzinfo=UTC)
                     
-                if elapsed_seconds < 30:  # OTP_RESEND_COOLDOWN
-                    remaining = int(30 - elapsed_seconds)
+                    elapsed_seconds = (datetime.now(UTC) - last_seen).total_seconds()
+                        
+                    if elapsed_seconds < 30:  # OTP_RESEND_COOLDOWN
+                        remaining = int(30 - elapsed_seconds)
+                        raise HTTPException(
+                            status_code=429,
+                            detail=f"Please wait {remaining} seconds before requesting a new OTP."
+                        )
+            
+                if result.get("resend_attempts", 0) >= MAX_OTP_ATTEMPTS:
                     raise HTTPException(
                         status_code=429,
-                        detail=f"Please wait {remaining} seconds before requesting a new OTP."
-                    )
-        
-            if result.get("attempts", 0) >= MAX_OTP_ATTEMPTS:
-                raise HTTPException(
-                    status_code=429,
-                    detail="Maximum OTP attempts exceeded. Please request a new OTP."
-                )  
+                        detail="Maximum OTP resend attempts exceeded. Please try again later."
+                    )  
 
-        # Generate and store NEW OTP
-        otp = generate_otp()
-        otp_hash = hash_otp(otp)
-        expiry = datetime.now(UTC) + timedelta(minutes=OTP_EXPIRY_MINUTES)
-        now_dt = datetime.now(UTC)
+            # Generate and store NEW OTP
+            otp = generate_otp()
+            print(f"Generated OTP for {email}: {otp}") 
+            otp_hash = hash_otp(otp)
+            expiry = datetime.now(UTC) + timedelta(minutes=OTP_EXPIRY_MINUTES)
+            now_dt = datetime.now(UTC)
 
-        try:
             if result:
-                cursor.execute("DELETE FROM email_otps WHERE email = %s", (email,))
-                
-            cursor.execute(
-                "INSERT INTO email_otps (email, otp_hash, expires_at, attempts, last_seen) VALUES (%s, %s, %s, 1, %s)",
-                (email, otp_hash, expiry, now_dt)
-            )
+                cursor.execute( 
+                    """ 
+                    UPDATE email_otps
+                    SET otp_hash = %s,
+                        expires_at = %s, 
+                        resend_attempts = resend_attempts + 1, 
+                        last_seen = %s,
+                        verify_attempts = 0
+                    WHERE email = %s
+                    """,
+                    (otp_hash, expiry, now_dt, email)
+                ) 
+            else:
+                cursor.execute(
+                    "INSERT INTO email_otps (email, otp_hash, expires_at, resend_attempts, verify_attempts, last_seen) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (email, otp_hash, expiry, 1, 0, now_dt)
+                ) 
             conn.commit()
-
-        except Exception as e:
-            logger.error("Failed to store OTP for %s: %s", email, e)
-            raise HTTPException(status_code=500, detail="Failed to generate OTP.")
-
-    return {"message": "OTP sent successfully", "otp": otp}
+            
+            return {"message": "OTP sent successfully", "otp": otp}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error("Failed to generate OTP for %s: %s", email, e)
+        raise HTTPException(status_code=500, detail="Failed to generate OTP. Please try again later")
 
 # resend OTP
 def resend_otp(email: str):
-    """Resend (regenerate) OTP for the given email."""
+    """Resend (regenerate) OTP for the given email."""        
     return send_otp(email)
-
 
 # verify OTP
 def verify_otp(email: str, otp: str):
     """Verify the provided OTP for the given email."""
-
     try:
         with get_db() as (conn, cursor):
 
             cursor.execute(
                 """
-                SELECT otp_hash, expires_at, attempts
+                SELECT otp_hash, expires_at, verify_attempts
                 FROM email_otps
                 WHERE email = %s
                 LIMIT 1
@@ -104,13 +115,7 @@ def verify_otp(email: str, otp: str):
             if not record:
                 raise HTTPException(
                     status_code=400,
-                    detail="Invalid or expired OTP."
-                )
-
-            if record["attempts"] >= MAX_OTP_ATTEMPTS:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Maximum OTP attempts exceeded. Please request a new OTP."
+                    detail="No OTP found for this email. Please request a new OTP."
                 )
 
             expires_at = record["expires_at"]
@@ -122,28 +127,24 @@ def verify_otp(email: str, otp: str):
                 expires_at = expires_at.replace(tzinfo=UTC)
 
             if datetime.now(UTC) > expires_at:
-                cursor.execute(
-                    """
-                    DELETE FROM email_otps
-                    WHERE email = %s
-                    """,
-                    (email,)
-                )
-                conn.commit()
-
                 raise HTTPException(
                     status_code=400,
                     detail="OTP has expired. Please request a new one."
                 )
 
-            entered_hash = hash_otp(otp)
+            if record.get("verify_attempts", 0) >= MAX_OTP_ATTEMPTS:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Maximum OTP verification attempts exceeded. Please request a new OTP."
+                )
 
+            entered_hash = hash_otp(otp)
             if not hmac.compare_digest(entered_hash, record["otp_hash"]):
 
                 cursor.execute(
                     """
                     UPDATE email_otps
-                    SET attempts = attempts + 1
+                    SET verify_attempts = verify_attempts + 1
                     WHERE email = %s
                     """,
                     (email,)
@@ -155,28 +156,26 @@ def verify_otp(email: str, otp: str):
                     "message": "Invalid OTP."
                 }
 
-            # OTP is correct — clean up
+            # On successful verification, delete record from email_otps
             cursor.execute(
-                """
-                DELETE FROM email_otps WHERE email = %s
-                """,
+                "DELETE FROM email_otps WHERE email = %s",
                 (email,)
             )
             conn.commit()
 
+            print(f"OTP verified successfully for {email}")
+
+            if record['otp_hash'] == entered_hash: 
+                return {
+                    "success": True,
+                    "message": "Verification successful."
+                } 
+
     except HTTPException:
         raise
-
     except Exception as e:
         logger.error("OTP verification failed for %s: %s", email, e)
         raise HTTPException(
             status_code=500,
             detail="Internal server error."
         )
-
-    logger.info("OTP verified successfully for %s", email)
-
-    return {
-        "success": True,
-        "message": "Verification successful."
-    }

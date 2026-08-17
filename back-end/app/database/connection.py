@@ -35,17 +35,21 @@ db_pool = DbPoolProxy()
 def get_db():
     conn = None
     cursor = None
+
     try:
         pool = get_db_pool()
         conn = pool.get_connection()
         cursor = conn.cursor(dictionary=True)
+
         yield conn, cursor
+
     finally:
         if cursor is not None:
             try:
                 cursor.close()
             except Exception:
                 pass
+
         if conn is not None:
             try:
                 conn.close()

@@ -60,10 +60,9 @@ def init_db():
                 email VARCHAR(255) PRIMARY KEY,
                 otp_hash CHAR(64) NOT NULL,
                 expires_at DATETIME NOT NULL,
-                attempts INT DEFAULT 0,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                last_seen DATETIME NULL, 
-                INDEX(expires_at)
+                resend_attempts INT DEFAULT 0,
+                verify_attempts INT DEFAULT 0,
+                last_seen DATETIME NULL
             );
             """)
 

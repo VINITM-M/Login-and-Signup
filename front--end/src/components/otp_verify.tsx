@@ -13,7 +13,7 @@ const OtpVerify = () => {
     const [resendCount, setResendCount] = useState(0);
 
     const handleClose = () => {
-        navigate("/home");
+        navigate("/login");
     };
 
     // Function to resend the OTP to the user's email 
@@ -73,7 +73,7 @@ const OtpVerify = () => {
                 otp: otp
             };
             const response = await axios.post(`${API_BASE_URL}/verify-otp`, payload);
-            
+
             if (response.data?.success) {
                 alert(response.data.message || "Verification successful.");
                 localStorage.setItem("isAuthenticated", "true");
